@@ -1,14 +1,15 @@
 {
   "name": "wa-security-bot",
   "version": "1.0.0",
-  "description": "WhatsApp Group Security & Music Bot",
   "main": "bot.js",
   "scripts": {
-    "start": "node --openssl-legacy-provider bot.js"
+    "start": "node --expose-gc --max-old-space-size=380 --openssl-legacy-provider bot.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@distube/ytdl-core": "^4.14.4",
+    "@whiskeysockets/baileys": "^6.7.8",
     "axios": "^1.7.7",
-    "pino": "^9.5.0"
+    "pino": "^9.5.0",
+    "yt-search": "^2.12.1"
   }
 }
