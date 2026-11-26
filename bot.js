@@ -170,7 +170,45 @@ async function startBot() {
             await sock.sendMessage(remoteJid, { text: `Chat ID:\n\`${remoteJid}\`` }, { quoted: msg });
             return;
         }
+        // Universal AI Chat Command (!ai - Available in All Groups for All Members)
+         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
+         if (!isGroup) return;
 
+         const prompt = trimmedText.replace(/^!ai/i, '').trim();
+         if (!prompt) {
+             await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
+             return;
+         }
+
+         const apiKey = process.env.GEMINI_API_KEY;
+         if (!apiKey) {
+             await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
+             return;
+         }
+
+         try {
+             const response = await axios.post(
+                 `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+                 {
+                     contents: [{ parts: [{ text: prompt }] }]
+                 },
+                 {
+                     headers: { 'Content-Type': 'application/json' },
+                     timeout: 20000
+                 }
+             );
+
+             const aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+             if (aiReply) {
+                 await sock.sendMessage(remoteJid, { text: aiReply.trim() }, { quoted: msg });
+             } else {
+                 await sock.sendMessage(remoteJid, { text: 'AI could not generate a response.' }, { quoted: msg });
+             }
+         } catch (err) {
+             await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
+         }
+         return;
+         }
         // Private Mode Filter
         if (PRIVATE_MODE) {
             if (isGroup && !ALLOWED_GROUPS.includes(remoteJid)) return;
@@ -479,4 +517,3 @@ async function startBot() {
 }
 
 startBot();
-}
