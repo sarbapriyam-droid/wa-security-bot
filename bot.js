@@ -210,6 +210,55 @@ async function startBot() {
             }
             return;
         }
+        // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - Admins Only
+        if (lowerText === '!gc off' || lowerText === '!gc onn') {
+            if (!isGroup) return;
+
+            try {
+                const metadata = await sock.groupMetadata(remoteJid);
+                const sender = msg.key.participant || msg.participant;
+
+                // Allow only Group Admins and the Bot Owner
+                const senderParticipant = metadata.participants.find(p => p.id === sender);
+                const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
+
+                if (!isAdmin && !msg.key.fromMe) {
+                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use this command.' }, { quoted: msg });
+                    return;
+                }
+
+                // Check if bot is admin
+                const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
+                const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
+                if (!botAdmin) {
+                    await sock.sendMessage(remoteJid, { text: 'Please make the bot an admin first to change group settings.' }, { quoted: msg });
+                    return;
+                }
+
+                if (lowerText === '!gc off') {
+                    await sock.groupSettingUpdate(remoteJid, 'announcement');
+
+                    const offMsg = `✨ *Good Night Everyone* 🌝💗🦋\n` +
+                        `*আজকের মতো সবাইকে জানাই শুভরাত্রি।* 🌸❤️ *সবাই ভালো থেকো, সুন্দর করে ঘুমাও আর আগামীকাল নতুন উদ্যমে দিনটা শুরু করো।* 🫶🏻💫\n` +
+                        `*Sweet Dreams, Take Care & Stay Happy* 🥰🌙💖\n` +
+                        `*From:- Owner & Admins*`;
+
+                    await sock.sendMessage(remoteJid, { text: offMsg });
+                    await sock.sendMessage(remoteJid, { text: '*GC OFF*' });
+                } else if (lowerText === '!gc onn') {
+                    await sock.groupSettingUpdate(remoteJid, 'not_announcement');
+
+                    const onMsg = `*Good Morning Everyone* 🌝💗 *Har Har Mahadev*❤️🚩🕉️` +
+                    `*From:- Owner & Admins*`;
+
+                    await sock.sendMessage(remoteJid, { text: onMsg });
+                    await sock.sendMessage(remoteJid, { text: '*GC ONN*' });
+                }
+            } catch (err) {
+                await sock.sendMessage(remoteJid, { text: `Group Setting Error: ${err.message}` }, { quoted: msg });
+            }
+            return;
+        }
         // 2. JioSaavn Music Command (!play)
         if (lowerText.startsWith('!play')) {
             const query = trimmedText.replace(/!play/i, '').trim();
@@ -403,9 +452,31 @@ async function startBot() {
             }
         } catch (error) {}
     });
+    // 5. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST
+    let lastAutoOpenDate = '';
+    setInterval(async () => {
+        try {
+            const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+            const hours = istNow.getHours();
+            const minutes = istNow.getMinutes();
+            const todayStr = istNow.toDateString();
+
+            // Trigger once every day at 7:00 AM IST
+            if (hours === 7 && minutes === 0 && lastAutoOpenDate !== todayStr) {
+                lastAutoOpenDate = todayStr;
+
+                for (const groupId of ALLOWED_GROUPS) {
+                    try {
+                        await sock.groupSettingUpdate(groupId, 'not_announcement');
+                        const onMsg = `*Good Night Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*`;
+                        await sock.sendMessage(groupId, { text: onMsg });
+                        await sock.sendMessage(groupId, { text: '*GC ONN*' });
+                    } catch (err) {}
+                }
+            }
+        } catch (e) {}
+    }, 30000);
 }
 
 startBot();
 }
-
-startBot();
