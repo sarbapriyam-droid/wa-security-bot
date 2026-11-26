@@ -17,7 +17,6 @@ const ytdl = require('@distube/ytdl-core');
 // ==========================================
 // PRIVATE MODE SETTINGS
 // ==========================================
-// When true, the bot only responds in ALLOWED_GROUPS and the bot owner's personal chat
 const PRIVATE_MODE = true; 
 
 // Add allowed group JIDs here (use !id in the group to get its JID)
@@ -89,7 +88,10 @@ async function startBot() {
 
     sock.ev.on('connection.update', (update) => {
         const { connection, lastDisconnect, qr } = update;
-        if (qr) currentQR = qr;
+        if (qr) {
+            currentQR = qr;
+            console.log('QR CODE READY on web URL!');
+        }
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
             if (statusCode !== DisconnectReason.loggedOut) setTimeout(startBot, 5000);
@@ -237,4 +239,77 @@ async function startBot() {
 
             try {
                 let videoUrl = query;
-                let videoTitle
+                let videoTitle = 'YouTube Audio';
+                let durationSec = 0;
+
+                if (!ytdl.validateURL(query)) {
+                    const searchResult = await yts(query);
+                    const video = searchResult.videos?.[0];
+                    if (!video) {
+                        await sock.sendMessage(remoteJid, { text: 'No video found on YouTube!' }, { quoted: msg });
+                        return;
+                    }
+                    videoUrl = video.url;
+                    videoTitle = video.title;
+                    durationSec = video.seconds;
+                } else {
+                    const info = await ytdl.getBasicInfo(videoUrl);
+                    videoTitle = info.videoDetails.title;
+                    durationSec = parseInt(info.videoDetails.lengthSeconds || '0');
+                }
+
+                if (durationSec > 900) {
+                    await sock.sendMessage(remoteJid, { text: 'Audio longer than 15 minutes is not supported to save server memory.' }, { quoted: msg });
+                    return;
+                }
+
+                await sock.sendMessage(remoteJid, { text: `Downloading: *${videoTitle}*...` }, { quoted: msg });
+
+                const audioStream = ytdl(videoUrl, { filter: 'audioonly', quality: 'lowestaudio' });
+                const writer = fs.createWriteStream(tempYtPath);
+                audioStream.pipe(writer);
+
+                await new Promise((resolve, reject) => {
+                    writer.on('finish', resolve);
+                    writer.on('error', reject);
+                    audioStream.on('error', reject);
+                });
+
+                await sock.sendMessage(remoteJid, {
+                    audio: { url: tempYtPath },
+                    mimetype: 'audio/mp4',
+                    ptt: false,
+                    fileName: `${videoTitle}.mp3`
+                }, { quoted: msg });
+
+            } catch (err) {
+                await sock.sendMessage(remoteJid, { text: `YouTube Error: ${err.message}` }, { quoted: msg });
+            } finally {
+                if (fs.existsSync(tempYtPath)) try { fs.unlinkSync(tempYtPath); } catch (e) {}
+                if (global.gc) global.gc();
+            }
+            return;
+        }
+
+        // 4. Sticker Security Checker
+        if (!isGroup || msg.key.fromMe || !msg.message.stickerMessage) return;
+
+        const sender = msg.key.participant || msg.participant;
+        try {
+            const metadata = await sock.groupMetadata(remoteJid);
+            const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
+
+            const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
+            if (!botAdmin) return;
+
+            const senderParticipant = metadata.participants.find(p => p.id === sender);
+            if (senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin')) return;
+
+            await sock.groupParticipantsUpdate(remoteJid, [sender], 'remove');
+            await sock.sendMessage(remoteJid, { delete: msg.key });
+            await sock.sendMessage(remoteJid, { text: 'Stickers are not allowed in this group.' });
+        } catch (error) {}
+    });
+}
+
+startBot();
