@@ -166,7 +166,7 @@ async function startBot() {
         const trimmedText = messageText.trim();
         const lowerText = trimmedText.toLowerCase();
 
-        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only, With Auto-Fallback)
+        // Universal AI Chat Command (!ai - Auto-Detects Available Gemini Model for Your Key)
         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
@@ -192,12 +192,38 @@ async function startBot() {
                     return;
                 }
 
-                // Auto-fallback list so if one model is busy, it automatically tries the next
-                const models = ['gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
-                let aiReply = null;
-                let lastError = 'All AI models are currently busy. Please try again in a moment.';
+                // Dynamically fetch models enabled for this specific API key
+                const listRes = await axios.get(
+                    `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
+                    { timeout: 10000 }
+                );
 
-                for (const model of models) {
+                const availableModels = (listRes.data?.models || [])
+                    .filter(m =>
+                        m.supportedGenerationMethods?.includes('generateContent') &&
+                        m.name.includes('gemini') &&
+                        !m.name.includes('2.5') &&
+                        !m.name.includes('2.0') &&
+                        !m.name.includes('embedding') &&
+                        !m.name.includes('imagen') &&
+                        !m.name.includes('tts')
+                    )
+                    .map(m => m.name.replace('models/', ''));
+
+                // Prioritize fast Flash/Lite models first
+                availableModels.sort((a, b) => {
+                    const score = (name) => (name.includes('lite') ? 1 : name.includes('flash') ? 2 : 3);
+                    return score(a) - score(b);
+                });
+
+                if (availableModels.length === 0) {
+                    availableModels.push('gemini-3.8-flash');
+                }
+
+                let aiReply = null;
+                let lastError = 'No active AI model responded.';
+
+                for (const model of availableModels) {
                     try {
                         const response = await axios.post(
                             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -213,7 +239,7 @@ async function startBot() {
                         aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
                         if (aiReply) break;
                     } catch (err) {
-                        lastError = err.response?.data?.error?.message || err.message;
+                        lastError = `[${model}] ${err.response?.data?.error?.message || err.message}`;
                     }
                 }
 
@@ -223,7 +249,7 @@ async function startBot() {
                     await sock.sendMessage(remoteJid, { text: `AI Error: ${lastError}` }, { quoted: msg });
                 }
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.message}` }, { quoted: msg });
+                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
             }
             return;
         }
