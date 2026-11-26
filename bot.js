@@ -348,25 +348,64 @@ async function startBot() {
             return;
         }
 
-        // 4. Sticker Security Checker
-        if (!isGroup || msg.key.fromMe || !msg.message.stickerMessage) return;
+        // 4. Group Security Checker (Stickers, Links & WhatsApp Channel Forwards)
+        if (!isGroup || msg.key.fromMe) return;
+
+        const isSticker = Boolean(msg.message.stickerMessage);
+
+        // Extract text from any message type (text, caption, extended text, etc.)
+        const fullContent = [
+            msg.message?.conversation,
+            msg.message?.extendedTextMessage?.text,
+            msg.message?.imageMessage?.caption,
+            msg.message?.videoMessage?.caption,
+            msg.message?.documentMessage?.caption
+        ].filter(Boolean).join(' ');
+
+        // Detect URLs (http, https, www, reels, apps, websites, wa.me, whatsapp.com/channel)
+        const urlRegex = /(https?:\/\/[^\s]+|www\.[^\s]+|wa\.me\/[^\s]+|whatsapp\.com\/channel\/[^\s]+)/i;
+        const hasLink = urlRegex.test(fullContent);
+
+        // Detect forwarded posts from WhatsApp Channels (Newsletter JID or forwarded newsletter info)
+        const contextInfo = msg.message?.extendedTextMessage?.contextInfo ||
+                            msg.message?.imageMessage?.contextInfo ||
+                            msg.message?.videoMessage?.contextInfo ||
+                            msg.message?.documentMessage?.contextInfo ||
+                            msg.message?.stickerMessage?.contextInfo || {};
+
+        const isChannelForward = Boolean(
+            contextInfo?.forwardedNewsletterMessageInfo ||
+            (contextInfo?.remoteJid && contextInfo.remoteJid.endsWith('@newsletter'))
+        );
+
+        if (!isSticker && !hasLink && !isChannelForward) return;
 
         const sender = msg.key.participant || msg.participant;
         try {
             const metadata = await sock.groupMetadata(remoteJid);
             const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
 
+            // Bot must be a group admin
             const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
             if (!botAdmin) return;
 
+            // Ignore group admins
             const senderParticipant = metadata.participants.find(p => p.id === sender);
             if (senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin')) return;
 
             await sock.groupParticipantsUpdate(remoteJid, [sender], 'remove');
             await sock.sendMessage(remoteJid, { delete: msg.key });
-            await sock.sendMessage(remoteJid, { text: 'Stickers are not allowed in this group.' });
+
+            if (isSticker) {
+                await sock.sendMessage(remoteJid, { text: 'Stickers are not allowed in this group.' });
+            } else {
+                await sock.sendMessage(remoteJid, { text: 'Links and channel posts are not allowed in this group.' });
+            }
         } catch (error) {}
     });
+}
+
+startBot();
 }
 
 startBot();
