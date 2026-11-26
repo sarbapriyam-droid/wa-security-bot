@@ -176,7 +176,40 @@ async function startBot() {
             if (isGroup && !ALLOWED_GROUPS.includes(remoteJid)) return;
             if (!isGroup && !msg.key.fromMe) return;
         }
+        // Tag All Members Command (!tag all / !tagall - Group Admins Only)
+        if (lowerText === '!tag all' || lowerText.startsWith('!tag all ') || lowerText === '!tagall' || lowerText.startsWith('!tagall ')) {
+            if (!isGroup) return;
 
+            try {
+                const metadata = await sock.groupMetadata(remoteJid);
+                const sender = msg.key.participant || msg.participant;
+
+                // Allow all Group Admins and the Bot Owner
+                const senderParticipant = metadata.participants.find(p => p.id === sender);
+                const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
+
+                if (!isAdmin && !msg.key.fromMe) {
+                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use the !tag all command.' }, { quoted: msg });
+                    return;
+                }
+
+                const customMsg = trimmedText.replace(/^!tag\s*all/i, '').trim() || 'Attention everyone!';
+                const mentions = metadata.participants.map(p => p.id);
+
+                let tagText = `📢 *${customMsg}*\n\n`;
+                for (const p of metadata.participants) {
+                    tagText += `➤ @${p.id.split('@')[0]}\n`;
+                }
+
+                await sock.sendMessage(remoteJid, {
+                    text: tagText.trim(),
+                    mentions: mentions
+                }, { quoted: msg });
+            } catch (err) {
+                await sock.sendMessage(remoteJid, { text: `Tag Error: ${err.message}` }, { quoted: msg });
+            }
+            return;
+        }
         // 2. JioSaavn Music Command (!play)
         if (lowerText.startsWith('!play')) {
             const query = trimmedText.replace(/!play/i, '').trim();
