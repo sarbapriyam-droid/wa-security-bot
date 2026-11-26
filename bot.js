@@ -21,7 +21,7 @@ const PRIVATE_MODE = true;
 
 // Add allowed group JIDs here (use !id in the group to get its JID)
 const ALLOWED_GROUPS = [
-     '120363432037670713@g.us',
+    '120363432037670713@g.us',
 ];
 
 let currentQR = null;
@@ -101,7 +101,7 @@ async function startBot() {
         }
     });
 
-   // 1. Auto Welcome Event (With Profile Picture / DP & Full Bold Text)
+    // 1. Auto Welcome Event (With Profile Picture / DP & Full Bold Text)
     sock.ev.on('group-participants.update', async (update) => {
         try {
             const { id, participants, action } = update;
@@ -150,6 +150,7 @@ async function startBot() {
             }
         } catch (err) {}
     });
+
     sock.ev.on('messages.upsert', async (m) => {
         if (m.type !== 'notify') return;
         const msg = m.messages[0];
@@ -170,85 +171,48 @@ async function startBot() {
             await sock.sendMessage(remoteJid, { text: `Chat ID:\n\`${remoteJid}\`` }, { quoted: msg });
             return;
         }
+
         // Universal AI Chat Command (!ai - Available in All Groups for All Members)
-         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
-         if (!isGroup) return;
-
-         const prompt = trimmedText.replace(/^!ai/i, '').trim();
-         if (!prompt) {
-             await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
-             return;
-         }
-
-         const apiKey = process.env.GEMINI_API_KEY;
-         if (!apiKey) {
-             await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
-             return;
-         }
-
-         try {
-             const response = await axios.post(
-                 `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-                 {
-                     contents: [{ parts: [{ text: prompt }] }]
-                 },
-                 {
-                     headers: { 'Content-Type': 'application/json' },
-                     timeout: 20000
-                 }
-             );
-
-             const aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
-             if (aiReply) {
-                 await sock.sendMessage(remoteJid, { text: aiReply.trim() }, { quoted: msg });
-             } else {
-                 await sock.sendMessage(remoteJid, { text: 'AI could not generate a response.' }, { quoted: msg });
-             }
-         } catch (err) {
-             await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
-         }
-         return;
-         }
-        // Private Mode Filter
-        if (PRIVATE_MODE) {
-            if (isGroup && !ALLOWED_GROUPS.includes(remoteJid)) return;
-            if (!isGroup && !msg.key.fromMe) return;
-        }
-        // Tag All Members Command (!tag all / !tagall - Group Admins Only)
-        if (lowerText === '!tag all' || lowerText.startsWith('!tag all ') || lowerText === '!tagall' || lowerText.startsWith('!tagall ')) {
+        if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
+            const prompt = trimmedText.replace(/^!ai/i, '').trim();
+            if (!prompt) {
+                await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
+                return;
+            }
+
+            const apiKey = process.env.GEMINI_API_KEY;
+            if (!apiKey) {
+                await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
+                return;
+            }
+
             try {
-                const metadata = await sock.groupMetadata(remoteJid);
-                const sender = msg.key.participant || msg.participant;
+                const response = await axios.post(
+                    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+                    {
+                        contents: [{ parts: [{ text: prompt }] }]
+                    },
+                    {
+                        headers: { 'Content-Type': 'application/json' },
+                        timeout: 20000
+                    }
+                );
 
-                // Allow all Group Admins and the Bot Owner
-                const senderParticipant = metadata.participants.find(p => p.id === sender);
-                const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
-
-                if (!isAdmin && !msg.key.fromMe) {
-                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use the !tag all command.' }, { quoted: msg });
-                    return;
+                const aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (aiReply) {
+                    await sock.sendMessage(remoteJid, { text: aiReply.trim() }, { quoted: msg });
+                } else {
+                    await sock.sendMessage(remoteJid, { text: 'AI could not generate a response.' }, { quoted: msg });
                 }
-
-                const customMsg = trimmedText.replace(/^!tag\s*all/i, '').trim() || 'Attention everyone!';
-                const mentions = metadata.participants.map(p => p.id);
-
-                let tagText = `📢 *${customMsg}*\n\n`;
-                for (const p of metadata.participants) {
-                    tagText += `➤ @${p.id.split('@')[0]}\n`;
-                }
-
-                await sock.sendMessage(remoteJid, {
-                    text: tagText.trim(),
-                    mentions: mentions
-                }, { quoted: msg });
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `Tag Error: ${err.message}` }, { quoted: msg });
+                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
             }
             return;
         }
-        // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - Admins Only
+
+        // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - All Groups Where Sender & Bot Are Admins
         if (lowerText === '!gc off' || lowerText === '!gc onn') {
             if (!isGroup) return;
 
@@ -265,7 +229,7 @@ async function startBot() {
                     return;
                 }
 
-                // Check if bot is admin
+                // Check if bot is admin in this group
                 const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
                 const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
                 if (!botAdmin) {
@@ -286,8 +250,8 @@ async function startBot() {
                 } else if (lowerText === '!gc onn') {
                     await sock.groupSettingUpdate(remoteJid, 'not_announcement');
 
-                    const onMsg = `*Good Morning Everyone* 🌝💗 *Har Har Mahadev*❤️🚩🕉️` +
-                    `*From:- Owner & Admins*`;
+                    const onMsg = `*Good Morning Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*\n` +
+                        `*From:- Owner & Admins*`;
 
                     await sock.sendMessage(remoteJid, { text: onMsg });
                     await sock.sendMessage(remoteJid, { text: '*GC ONN*' });
@@ -297,9 +261,12 @@ async function startBot() {
             }
             return;
         }
-        // 2. JioSaavn Music Command (!play)
-        if (lowerText.startsWith('!play')) {
-            const query = trimmedText.replace(/!play/i, '').trim();
+
+        // 2. JioSaavn Music Command (!play - All Groups, Only Bot Connected Number)
+        if (lowerText === '!play' || lowerText.startsWith('!play ')) {
+            if (!isGroup || !msg.key.fromMe) return;
+
+            const query = trimmedText.replace(/^!play/i, '').trim();
             if (!query) {
                 await sock.sendMessage(remoteJid, { text: 'Please enter a song name. Example: *!play No Cap*' }, { quoted: msg });
                 return;
@@ -370,9 +337,11 @@ async function startBot() {
             return;
         }
 
-        // 3. YouTube Audio Command (!yt)
-        if (lowerText.startsWith('!yt')) {
-            const query = trimmedText.replace(/!yt/i, '').trim();
+        // 3. YouTube Audio Command (!yt - All Groups, Only Bot Connected Number)
+        if (lowerText === '!yt' || lowerText.startsWith('!yt ')) {
+            if (!isGroup || !msg.key.fromMe) return;
+
+            const query = trimmedText.replace(/^!yt/i, '').trim();
             if (!query) {
                 await sock.sendMessage(remoteJid, { text: 'Please enter a song name or YouTube link. Example: *!yt Kaatilana Talwiinder*' }, { quoted: msg });
                 return;
@@ -435,6 +404,47 @@ async function startBot() {
             return;
         }
 
+        // Private Mode Filter (Commands below this only run in ALLOWED_GROUPS)
+        if (PRIVATE_MODE) {
+            if (isGroup && !ALLOWED_GROUPS.includes(remoteJid)) return;
+            if (!isGroup && !msg.key.fromMe) return;
+        }
+
+        // Tag All Members Command (!tag all / !tagall - Group Admins Only)
+        if (lowerText === '!tag all' || lowerText.startsWith('!tag all ') || lowerText === '!tagall' || lowerText.startsWith('!tagall ')) {
+            if (!isGroup) return;
+
+            try {
+                const metadata = await sock.groupMetadata(remoteJid);
+                const sender = msg.key.participant || msg.participant;
+
+                // Allow all Group Admins and the Bot Owner
+                const senderParticipant = metadata.participants.find(p => p.id === sender);
+                const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
+
+                if (!isAdmin && !msg.key.fromMe) {
+                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use the !tag all command.' }, { quoted: msg });
+                    return;
+                }
+
+                const customMsg = trimmedText.replace(/^!tag\s*all/i, '').trim() || 'Attention everyone!';
+                const mentions = metadata.participants.map(p => p.id);
+
+                let tagText = `📢 *${customMsg}*\n\n`;
+                for (const p of metadata.participants) {
+                    tagText += `➤ @${p.id.split('@')[0]}\n`;
+                }
+
+                await sock.sendMessage(remoteJid, {
+                    text: tagText.trim(),
+                    mentions: mentions
+                }, { quoted: msg });
+            } catch (err) {
+                await sock.sendMessage(remoteJid, { text: `Tag Error: ${err.message}` }, { quoted: msg });
+            }
+            return;
+        }
+
         // 4. Group Security Checker (Stickers, Links & WhatsApp Channel Forwards)
         if (!isGroup || msg.key.fromMe) return;
 
@@ -490,7 +500,8 @@ async function startBot() {
             }
         } catch (error) {}
     });
-    // 5. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST
+
+    // 5. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST (Only for ALLOWED_GROUPS)
     let lastAutoOpenDate = '';
     setInterval(async () => {
         try {
@@ -506,7 +517,8 @@ async function startBot() {
                 for (const groupId of ALLOWED_GROUPS) {
                     try {
                         await sock.groupSettingUpdate(groupId, 'not_announcement');
-                        const onMsg = `*Good Night Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*`;
+                        const onMsg = `*Good Morning Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*\n` +
+                            `*From:- Owner & Admins*`;
                         await sock.sendMessage(groupId, { text: onMsg });
                         await sock.sendMessage(groupId, { text: '*GC ONN*' });
                     } catch (err) {}
