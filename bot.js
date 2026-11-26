@@ -101,7 +101,7 @@ async function startBot() {
         }
     });
 
-    // 1. Auto Welcome Event
+   // 1. Auto Welcome Event (With Profile Picture / DP & Full Bold Text)
     sock.ev.on('group-participants.update', async (update) => {
         try {
             const { id, participants, action } = update;
@@ -110,22 +110,46 @@ async function startBot() {
 
             const metadata = await sock.groupMetadata(id);
             const groupName = metadata.subject || 'this group';
+            const memberCount = metadata.participants.length;
 
             for (const participant of participants) {
                 const userId = typeof participant === 'string' ? participant : participant.id;
                 if (!userId) continue;
 
                 const userNumber = userId.split('@')[0];
-                const welcomeText = `Welcome *@${userNumber}* to *${groupName}*!\n\nPlease follow the group rules and do not send stickers.`;
+                const welcomeText = `🌹🫶 *@${userNumber}* 💐\n` +
+                    `*Welcome to ${groupName}* 🤍🌷\n\n` +
+                    `*We are happy to share this space with you* 🌷✨\n` +
+                    `*Let’s keep the group alive with kindness and smiles* 🌸💞\n` +
+                    `*Welcome once again and enjoy your stay* 🥰🍃\n\n` +
+                    `*Member :- ${memberCount}* 👊🎀\n\n` +
+                    `> ✦ *From :- 𝐕ᴀᴍᴘɪʀᴇ(𓋜"𝐎ᴡɴᴇʀ  )* ✦`;
 
-                await sock.sendMessage(id, {
-                    text: welcomeText,
-                    mentions: [userId]
-                });
+                // Fetch user's profile picture (fallback to group DP if locked)
+                let ppUrl = null;
+                try {
+                    ppUrl = await sock.profilePictureUrl(userId, 'image');
+                } catch (e) {
+                    try {
+                        ppUrl = await sock.profilePictureUrl(id, 'image');
+                    } catch (err) {}
+                }
+
+                if (ppUrl) {
+                    await sock.sendMessage(id, {
+                        image: { url: ppUrl },
+                        caption: welcomeText,
+                        mentions: [userId]
+                    });
+                } else {
+                    await sock.sendMessage(id, {
+                        text: welcomeText,
+                        mentions: [userId]
+                    });
+                }
             }
         } catch (err) {}
     });
-
     sock.ev.on('messages.upsert', async (m) => {
         if (m.type !== 'notify') return;
         const msg = m.messages[0];
