@@ -166,7 +166,7 @@ async function startBot() {
         const trimmedText = messageText.trim();
         const lowerText = trimmedText.toLowerCase();
 
-        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only)
+        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only, With Auto-Fallback)
         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
@@ -192,29 +192,41 @@ async function startBot() {
                     return;
                 }
 
-                const response = await axios.post(
-                    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`,
-                    {
-                        contents: [{ parts: [{ text: prompt }] }]
-                    },
-                    {
-                        headers: { 'Content-Type': 'application/json' },
-                        timeout: 20000
-                    }
-                );
+                // Auto-fallback list so if one model is busy, it automatically tries the next
+                const models = ['gemini-2.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash'];
+                let aiReply = null;
+                let lastError = 'All AI models are currently busy. Please try again in a moment.';
 
-                const aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                for (const model of models) {
+                    try {
+                        const response = await axios.post(
+                            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+                            {
+                                contents: [{ parts: [{ text: prompt }] }]
+                            },
+                            {
+                                headers: { 'Content-Type': 'application/json' },
+                                timeout: 20000
+                            }
+                        );
+
+                        aiReply = response.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+                        if (aiReply) break;
+                    } catch (err) {
+                        lastError = err.response?.data?.error?.message || err.message;
+                    }
+                }
+
                 if (aiReply) {
                     await sock.sendMessage(remoteJid, { text: aiReply.trim() }, { quoted: msg });
                 } else {
-                    await sock.sendMessage(remoteJid, { text: 'AI could not generate a response.' }, { quoted: msg });
+                    await sock.sendMessage(remoteJid, { text: `AI Error: ${lastError}` }, { quoted: msg });
                 }
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
+                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.message}` }, { quoted: msg });
             }
             return;
         }
-
         // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - All Groups Where Sender & Bot Are Admins
         if (lowerText === '!gc off' || lowerText === '!gc onn') {
             if (!isGroup) return;
