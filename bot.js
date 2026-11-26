@@ -166,29 +166,32 @@ async function startBot() {
         const trimmedText = messageText.trim();
         const lowerText = trimmedText.toLowerCase();
 
-        // Command to fetch the Group/Chat JID
-        if (lowerText === '!id') {
-            await sock.sendMessage(remoteJid, { text: `Chat ID:\n\`${remoteJid}\`` }, { quoted: msg });
-            return;
-        }
-
-        // Universal AI Chat Command (!ai - Available in All Groups for All Members)
+        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only)
         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
-            const prompt = trimmedText.replace(/^!ai/i, '').trim();
-            if (!prompt) {
-                await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
-                return;
-            }
-
-            const apiKey = process.env.GEMINI_API_KEY;
-            if (!apiKey) {
-                await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
-                return;
-            }
-
             try {
+                const metadata = await sock.groupMetadata(remoteJid);
+                const sender = msg.key.participant || msg.participant;
+
+                const senderParticipant = metadata.participants.find(p => p.id === sender);
+                const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
+
+                // Allow only Group Admins and the Bot Connected Number
+                if (!isAdmin && !msg.key.fromMe) return;
+
+                const prompt = trimmedText.replace(/^!ai/i, '').trim();
+                if (!prompt) {
+                    await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
+                    return;
+                }
+
+                const apiKey = process.env.GEMINI_API_KEY;
+                if (!apiKey) {
+                    await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
+                    return;
+                }
+
                 const response = await axios.post(
                     `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
                     {
