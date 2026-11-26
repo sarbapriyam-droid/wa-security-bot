@@ -21,7 +21,7 @@ const PRIVATE_MODE = true;
 
 // Add allowed group JIDs here (use !id in the group to get its JID)
 const ALLOWED_GROUPS = [
-    // '120363043928374@g.us',
+     '120363432037670713@g.us',
 ];
 
 let currentQR = null;
