@@ -232,10 +232,14 @@ async function startBot() {
                     return;
                 }
 
-                // Check if bot is admin in this group
-                const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
-                const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
-                if (!botAdmin) {
+               // Check if bot is admin in this group (supports both JID and LID)
+                const myNum = sock.user.id.split(':')[0].split('@')[0];
+                const myLid = sock.user.lid ? sock.user.lid.split(':')[0].split('@')[0] : '';
+                const botParticipant = metadata.participants.find(p => {
+                    const pNum = p.id.split(':')[0].split('@')[0];
+                    return pNum === myNum || (myLid && pNum === myLid);
+                });
+                if (botParticipant && botParticipant.admin !== 'admin' && botParticipant.admin !== 'superadmin') {
                     await sock.sendMessage(remoteJid, { text: 'Please make the bot an admin first to change group settings.' }, { quoted: msg });
                     return;
                 }
