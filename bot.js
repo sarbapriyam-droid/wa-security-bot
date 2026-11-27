@@ -15,7 +15,7 @@ const yts = require('yt-search');
 const ytdl = require('@distube/ytdl-core');
 
 // ==========================================
-// PRIVATE MODE SETTINGS
+// PRIVATE MODE & ANTI-BAN SETTINGS
 // ==========================================
 const PRIVATE_MODE = true; 
 
@@ -23,6 +23,9 @@ const PRIVATE_MODE = true;
 const ALLOWED_GROUPS = [
     '120363432037670713@g.us',
 ];
+
+const COMMAND_COOLDOWN_MS = 4000; // 4 seconds cooldown between commands
+const cooldownMap = new Map();
 
 let currentQR = null;
 const PORT = process.env.PORT || 8080;
@@ -45,11 +48,35 @@ http.createServer((req, res) => {
         `);
     } else {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('Bot Active & Private Mode Ready\n');
+        res.end('Bot Active & Anti-Ban Protection Enabled\n');
     }
 }).listen(PORT, () => {
     console.log(`Server listening on port ${PORT}`);
 });
+
+// Helper: Human-like random delay
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Helper: Send message with natural typing indicator & random delay to prevent WhatsApp restriction
+async function safeSend(sock, jid, content, options = {}) {
+    try {
+        await sock.presenceSubscribe(jid);
+        await sock.sendPresenceUpdate('composing', jid);
+        const randomDelay = Math.floor(Math.random() * 1300) + 1500; // 1.5s to 2.8s natural typing delay
+        await sleep(randomDelay);
+        await sock.sendPresenceUpdate('paused', jid);
+    } catch (e) {}
+    return sock.sendMessage(jid, content, options);
+}
+
+// Helper: Check command cooldown per chat
+function isOnCooldown(jid) {
+    const now = Date.now();
+    const lastUsed = cooldownMap.get(jid) || 0;
+    if (now - lastUsed < COMMAND_COOLDOWN_MS) return true;
+    cooldownMap.set(jid, now);
+    return false;
+}
 
 function decryptSaavnUrl(encUrl) {
     const key = Buffer.from('38346591', 'utf-8');
@@ -94,14 +121,22 @@ async function startBot() {
         }
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            if (statusCode !== DisconnectReason.loggedOut) setTimeout(startBot, 5000);
+            if (statusCode === DisconnectReason.loggedOut) {
+                console.log('Session logged out. Cleaning auth folder for fresh QR...');
+                try {
+                    fs.rmSync('auth_info_baileys', { recursive: true, force: true });
+                } catch (e) {}
+                setTimeout(startBot, 3000);
+            } else {
+                setTimeout(startBot, 5000);
+            }
         } else if (connection === 'open') {
             currentQR = null;
             console.log('BOT CONNECTED!');
         }
     });
 
-    // 1. Auto Welcome Event (With Profile Picture / DP & Full Bold Text)
+    // 1. Auto Welcome Event (Supports JID & LID + Safe Profile Picture Fallback + Anti-Ban Delay)
     sock.ev.on('group-participants.update', async (update) => {
         try {
             const { id, participants, action } = update;
@@ -113,10 +148,10 @@ async function startBot() {
             const memberCount = metadata.participants.length;
 
             for (const participant of participants) {
-                const userId = typeof participant === 'string' ? participant : participant.id;
+                const userId = typeof participant === 'string' ? participant : (participant.id || participant.jid);
                 if (!userId) continue;
 
-                const userNumber = userId.split('@')[0];
+                const userNumber = userId.split(':')[0].split('@')[0];
                 const welcomeText = `🌹🫶 *@${userNumber}* 💐\n` +
                     `*Welcome to ${groupName}* 🤍🌷\n\n` +
                     `*We are happy to share this space with you* 🌷✨\n` +
@@ -125,7 +160,6 @@ async function startBot() {
                     `*Member :- ${memberCount}* 👊🎀\n\n` +
                     `> ✦ *From :- 𝐕ᴀᴍᴘɪʀᴇ(𓋜"𝐎ᴡɴᴇʀ  )* ✦`;
 
-                // Fetch user's profile picture (fallback to group DP if locked)
                 let ppUrl = null;
                 try {
                     ppUrl = await sock.profilePictureUrl(userId, 'image');
@@ -135,26 +169,39 @@ async function startBot() {
                     } catch (err) {}
                 }
 
-                if (ppUrl) {
-                    await sock.sendMessage(id, {
-                        image: { url: ppUrl },
-                        caption: welcomeText,
-                        mentions: [userId]
-                    });
-                } else {
-                    await sock.sendMessage(id, {
+                try {
+                    if (ppUrl) {
+                        await safeSend(sock, id, {
+                            image: { url: ppUrl },
+                            caption: welcomeText,
+                            mentions: [userId]
+                        });
+                    } else {
+                        await safeSend(sock, id, {
+                            text: welcomeText,
+                            mentions: [userId]
+                        });
+                    }
+                } catch (sendErr) {
+                    await safeSend(sock, id, {
                         text: welcomeText,
                         mentions: [userId]
                     });
                 }
             }
-        } catch (err) {}
+        } catch (err) {
+            console.log('Welcome Error:', err.message);
+        }
     });
 
     sock.ev.on('messages.upsert', async (m) => {
         if (m.type !== 'notify') return;
         const msg = m.messages[0];
         if (!msg || !msg.message) return;
+
+        // Ignore old queued messages after reconnect to prevent spam burst
+        const msgTimestamp = Number(msg.messageTimestamp || 0);
+        if (msgTimestamp && (Math.floor(Date.now() / 1000) - msgTimestamp) > 30) return;
 
         const remoteJid = msg.key.remoteJid;
         const isGroup = remoteJid.endsWith('@g.us');
@@ -166,7 +213,14 @@ async function startBot() {
         const trimmedText = messageText.trim();
         const lowerText = trimmedText.toLowerCase();
 
-        // Universal AI Chat Command (!ai - Auto-Detects Available Gemini Model for Your Key)
+        // Command to fetch the Group/Chat JID
+        if (lowerText === '!id') {
+            if (isOnCooldown(remoteJid)) return;
+            await safeSend(sock, remoteJid, { text: `Chat ID:\n\`${remoteJid}\`` }, { quoted: msg });
+            return;
+        }
+
+        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only, Auto-Detects Model)
         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
@@ -177,22 +231,21 @@ async function startBot() {
                 const senderParticipant = metadata.participants.find(p => p.id === sender);
                 const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
 
-                // Allow only Group Admins and the Bot Connected Number
                 if (!isAdmin && !msg.key.fromMe) return;
+                if (isOnCooldown(remoteJid)) return;
 
                 const prompt = trimmedText.replace(/^!ai/i, '').trim();
                 if (!prompt) {
-                    await sock.sendMessage(remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'Please enter a prompt. Example: !ai Write a short poem' }, { quoted: msg });
                     return;
                 }
 
                 const apiKey = process.env.GEMINI_API_KEY;
                 if (!apiKey) {
-                    await sock.sendMessage(remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'AI is not configured yet. Missing GEMINI_API_KEY.' }, { quoted: msg });
                     return;
                 }
 
-                // Dynamically fetch models enabled for this specific API key
                 const listRes = await axios.get(
                     `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`,
                     { timeout: 10000 }
@@ -210,7 +263,6 @@ async function startBot() {
                     )
                     .map(m => m.name.replace('models/', ''));
 
-                // Prioritize fast Flash/Lite models first
                 availableModels.sort((a, b) => {
                     const score = (name) => (name.includes('lite') ? 1 : name.includes('flash') ? 2 : 3);
                     return score(a) - score(b);
@@ -244,15 +296,16 @@ async function startBot() {
                 }
 
                 if (aiReply) {
-                    await sock.sendMessage(remoteJid, { text: aiReply.trim() }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: aiReply.trim() }, { quoted: msg });
                 } else {
-                    await sock.sendMessage(remoteJid, { text: `AI Error: ${lastError}` }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: `AI Error: ${lastError}` }, { quoted: msg });
                 }
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: `AI Error: ${err.response?.data?.error?.message || err.message}` }, { quoted: msg });
             }
             return;
         }
+
         // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - All Groups Where Sender & Bot Are Admins
         if (lowerText === '!gc off' || lowerText === '!gc onn') {
             if (!isGroup) return;
@@ -261,16 +314,16 @@ async function startBot() {
                 const metadata = await sock.groupMetadata(remoteJid);
                 const sender = msg.key.participant || msg.participant;
 
-                // Allow only Group Admins and the Bot Owner
                 const senderParticipant = metadata.participants.find(p => p.id === sender);
                 const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
 
                 if (!isAdmin && !msg.key.fromMe) {
-                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use this command.' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'Only group admins can use this command.' }, { quoted: msg });
                     return;
                 }
 
-               // Check if bot is admin in this group (supports both JID and LID)
+                if (isOnCooldown(remoteJid)) return;
+
                 const myNum = sock.user.id.split(':')[0].split('@')[0];
                 const myLid = sock.user.lid ? sock.user.lid.split(':')[0].split('@')[0] : '';
                 const botParticipant = metadata.participants.find(p => {
@@ -278,7 +331,7 @@ async function startBot() {
                     return pNum === myNum || (myLid && pNum === myLid);
                 });
                 if (botParticipant && botParticipant.admin !== 'admin' && botParticipant.admin !== 'superadmin') {
-                    await sock.sendMessage(remoteJid, { text: 'Please make the bot an admin first to change group settings.' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'Please make the bot an admin first to change group settings.' }, { quoted: msg });
                     return;
                 }
 
@@ -290,19 +343,19 @@ async function startBot() {
                         `*Sweet Dreams, Take Care & Stay Happy* 🥰🌙💖\n` +
                         `*From:- Owner & Admins*`;
 
-                    await sock.sendMessage(remoteJid, { text: offMsg });
-                    await sock.sendMessage(remoteJid, { text: '*GC OFF*' });
+                    await safeSend(sock, remoteJid, { text: offMsg });
+                    await safeSend(sock, remoteJid, { text: '*GC OFF*' });
                 } else if (lowerText === '!gc onn') {
                     await sock.groupSettingUpdate(remoteJid, 'not_announcement');
 
                     const onMsg = `*Good Morning Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*\n` +
                         `*From:- Owner & Admins*`;
 
-                    await sock.sendMessage(remoteJid, { text: onMsg });
-                    await sock.sendMessage(remoteJid, { text: '*GC ONN*' });
+                    await safeSend(sock, remoteJid, { text: onMsg });
+                    await safeSend(sock, remoteJid, { text: '*GC ONN*' });
                 }
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `Group Setting Error: ${err.message}` }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: `Group Setting Error: ${err.message}` }, { quoted: msg });
             }
             return;
         }
@@ -310,14 +363,15 @@ async function startBot() {
         // 2. JioSaavn Music Command (!play - All Groups, Only Bot Connected Number)
         if (lowerText === '!play' || lowerText.startsWith('!play ')) {
             if (!isGroup || !msg.key.fromMe) return;
+            if (isOnCooldown(remoteJid)) return;
 
             const query = trimmedText.replace(/^!play/i, '').trim();
             if (!query) {
-                await sock.sendMessage(remoteJid, { text: 'Please enter a song name. Example: *!play No Cap*' }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: 'Please enter a song name. Example: *!play No Cap*' }, { quoted: msg });
                 return;
             }
 
-            await sock.sendMessage(remoteJid, { text: `Searching JioSaavn: *${query}*...` }, { quoted: msg });
+            await safeSend(sock, remoteJid, { text: `Searching JioSaavn: *${query}*...` }, { quoted: msg });
             const tempFilePath = path.join(__dirname, `temp_saavn_${Date.now()}.mp3`);
 
             try {
@@ -341,7 +395,7 @@ async function startBot() {
 
                 const song = data?.results?.[0];
                 if (!song) {
-                    await sock.sendMessage(remoteJid, { text: 'Song not found!' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'Song not found!' }, { quoted: msg });
                     return;
                 }
 
@@ -349,7 +403,7 @@ async function startBot() {
                     .replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, '&');
                 const songArtist = song.primary_artists || song.more_info?.primary_artists || 'Artist';
 
-                await sock.sendMessage(remoteJid, { text: `Sending *${songTitle}* (${songArtist})...` }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: `Sending *${songTitle}* (${songArtist})...` }, { quoted: msg });
 
                 const encUrl = song.more_info?.encrypted_media_url || song.encrypted_media_url;
                 if (!encUrl) throw new Error('Media URL missing');
@@ -366,7 +420,7 @@ async function startBot() {
                     writer.on('error', reject);
                 });
 
-                await sock.sendMessage(remoteJid, {
+                await safeSend(sock, remoteJid, {
                     audio: { url: tempFilePath },
                     mimetype: 'audio/mp4',
                     ptt: false,
@@ -374,76 +428,9 @@ async function startBot() {
                 }, { quoted: msg });
 
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `Failed: ${err.message}` }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: `Failed: ${err.message}` }, { quoted: msg });
             } finally {
                 if (fs.existsSync(tempFilePath)) try { fs.unlinkSync(tempFilePath); } catch (e) {}
-                if (global.gc) global.gc();
-            }
-            return;
-        }
-
-        // 3. YouTube Audio Command (!yt - All Groups, Only Bot Connected Number)
-        if (lowerText === '!yt' || lowerText.startsWith('!yt ')) {
-            if (!isGroup || !msg.key.fromMe) return;
-
-            const query = trimmedText.replace(/^!yt/i, '').trim();
-            if (!query) {
-                await sock.sendMessage(remoteJid, { text: 'Please enter a song name or YouTube link. Example: *!yt Kaatilana Talwiinder*' }, { quoted: msg });
-                return;
-            }
-
-            await sock.sendMessage(remoteJid, { text: `Searching YouTube: *${query}*...` }, { quoted: msg });
-            const tempYtPath = path.join(__dirname, `temp_yt_${Date.now()}.m4a`);
-
-            try {
-                let videoUrl = query;
-                let videoTitle = 'YouTube Audio';
-                let durationSec = 0;
-
-                if (!ytdl.validateURL(query)) {
-                    const searchResult = await yts(query);
-                    const video = searchResult.videos?.[0];
-                    if (!video) {
-                        await sock.sendMessage(remoteJid, { text: 'No video found on YouTube!' }, { quoted: msg });
-                        return;
-                    }
-                    videoUrl = video.url;
-                    videoTitle = video.title;
-                    durationSec = video.seconds;
-                } else {
-                    const info = await ytdl.getBasicInfo(videoUrl);
-                    videoTitle = info.videoDetails.title;
-                    durationSec = parseInt(info.videoDetails.lengthSeconds || '0');
-                }
-
-                if (durationSec > 900) {
-                    await sock.sendMessage(remoteJid, { text: 'Audio longer than 15 minutes is not supported to save server memory.' }, { quoted: msg });
-                    return;
-                }
-
-                await sock.sendMessage(remoteJid, { text: `Downloading: *${videoTitle}*...` }, { quoted: msg });
-
-                const audioStream = ytdl(videoUrl, { filter: 'audioonly', quality: 'lowestaudio' });
-                const writer = fs.createWriteStream(tempYtPath);
-                audioStream.pipe(writer);
-
-                await new Promise((resolve, reject) => {
-                    writer.on('finish', resolve);
-                    writer.on('error', reject);
-                    audioStream.on('error', reject);
-                });
-
-                await sock.sendMessage(remoteJid, {
-                    audio: { url: tempYtPath },
-                    mimetype: 'audio/mp4',
-                    ptt: false,
-                    fileName: `${videoTitle}.mp3`
-                }, { quoted: msg });
-
-            } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `YouTube Error: ${err.message}` }, { quoted: msg });
-            } finally {
-                if (fs.existsSync(tempYtPath)) try { fs.unlinkSync(tempYtPath); } catch (e) {}
                 if (global.gc) global.gc();
             }
             return;
@@ -463,14 +450,15 @@ async function startBot() {
                 const metadata = await sock.groupMetadata(remoteJid);
                 const sender = msg.key.participant || msg.participant;
 
-                // Allow all Group Admins and the Bot Owner
                 const senderParticipant = metadata.participants.find(p => p.id === sender);
                 const isAdmin = senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin');
 
                 if (!isAdmin && !msg.key.fromMe) {
-                    await sock.sendMessage(remoteJid, { text: 'Only group admins can use the !tag all command.' }, { quoted: msg });
+                    await safeSend(sock, remoteJid, { text: 'Only group admins can use the !tag all command.' }, { quoted: msg });
                     return;
                 }
+
+                if (isOnCooldown(remoteJid)) return;
 
                 const customMsg = trimmedText.replace(/^!tag\s*all/i, '').trim() || 'Attention everyone!';
                 const mentions = metadata.participants.map(p => p.id);
@@ -480,22 +468,21 @@ async function startBot() {
                     tagText += `➤ @${p.id.split('@')[0]}\n`;
                 }
 
-                await sock.sendMessage(remoteJid, {
+                await safeSend(sock, remoteJid, {
                     text: tagText.trim(),
                     mentions: mentions
                 }, { quoted: msg });
             } catch (err) {
-                await sock.sendMessage(remoteJid, { text: `Tag Error: ${err.message}` }, { quoted: msg });
+                await safeSend(sock, remoteJid, { text: `Tag Error: ${err.message}` }, { quoted: msg });
             }
             return;
         }
 
-        // 4. Group Security Checker (Stickers, Links & WhatsApp Channel Forwards)
+        // 3. Group Security Checker (Stickers, Links & WhatsApp Channel Forwards)
         if (!isGroup || msg.key.fromMe) return;
 
         const isSticker = Boolean(msg.message.stickerMessage);
 
-        // Extract text from any message type (text, caption, extended text, etc.)
         const fullContent = [
             msg.message?.conversation,
             msg.message?.extendedTextMessage?.text,
@@ -504,11 +491,9 @@ async function startBot() {
             msg.message?.documentMessage?.caption
         ].filter(Boolean).join(' ');
 
-        // Detect URLs (http, https, www, reels, apps, websites, wa.me, whatsapp.com/channel)
         const urlRegex = /(https?:\/\/[^\s]+|www\.[^\s]+|wa\.me\/[^\s]+|whatsapp\.com\/channel\/[^\s]+)/i;
         const hasLink = urlRegex.test(fullContent);
 
-        // Detect forwarded posts from WhatsApp Channels (Newsletter JID or forwarded newsletter info)
         const contextInfo = msg.message?.extendedTextMessage?.contextInfo ||
                             msg.message?.imageMessage?.contextInfo ||
                             msg.message?.videoMessage?.contextInfo ||
@@ -525,13 +510,15 @@ async function startBot() {
         const sender = msg.key.participant || msg.participant;
         try {
             const metadata = await sock.groupMetadata(remoteJid);
-            const myJid = (sock.user.id.split(':')[0] || sock.user.id) + '@s.whatsapp.net';
+            const myNum = sock.user.id.split(':')[0].split('@')[0];
+            const myLid = sock.user.lid ? sock.user.lid.split(':')[0].split('@')[0] : '';
 
-            // Bot must be a group admin
-            const botAdmin = metadata.participants.find(p => p.id === myJid && (p.admin === 'admin' || p.admin === 'superadmin'));
-            if (!botAdmin) return;
+            const botParticipant = metadata.participants.find(p => {
+                const pNum = p.id.split(':')[0].split('@')[0];
+                return pNum === myNum || (myLid && pNum === myLid);
+            });
+            if (botParticipant && botParticipant.admin !== 'admin' && botParticipant.admin !== 'superadmin') return;
 
-            // Ignore group admins
             const senderParticipant = metadata.participants.find(p => p.id === sender);
             if (senderParticipant && (senderParticipant.admin === 'admin' || senderParticipant.admin === 'superadmin')) return;
 
@@ -539,14 +526,14 @@ async function startBot() {
             await sock.sendMessage(remoteJid, { delete: msg.key });
 
             if (isSticker) {
-                await sock.sendMessage(remoteJid, { text: 'Stickers are not allowed in this group.' });
+                await safeSend(sock, remoteJid, { text: 'Stickers are not allowed in this group.' });
             } else {
-                await sock.sendMessage(remoteJid, { text: 'Links and channel posts are not allowed in this group.' });
+                await safeSend(sock, remoteJid, { text: 'Links and channel posts are not allowed in this group.' });
             }
         } catch (error) {}
     });
 
-    // 5. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST (Only for ALLOWED_GROUPS)
+    // 4. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST (Only for ALLOWED_GROUPS)
     let lastAutoOpenDate = '';
     setInterval(async () => {
         try {
@@ -555,7 +542,6 @@ async function startBot() {
             const minutes = istNow.getMinutes();
             const todayStr = istNow.toDateString();
 
-            // Trigger once every day at 7:00 AM IST
             if (hours === 7 && minutes === 0 && lastAutoOpenDate !== todayStr) {
                 lastAutoOpenDate = todayStr;
 
@@ -564,8 +550,8 @@ async function startBot() {
                         await sock.groupSettingUpdate(groupId, 'not_announcement');
                         const onMsg = `*Good Morning Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*\n` +
                             `*From:- Owner & Admins*`;
-                        await sock.sendMessage(groupId, { text: onMsg });
-                        await sock.sendMessage(groupId, { text: '*GC ONN*' });
+                        await safeSend(sock, groupId, { text: onMsg });
+                        await safeSend(sock, groupId, { text: '*GC ONN*' });
                     } catch (err) {}
                 }
             }
