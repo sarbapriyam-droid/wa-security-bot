@@ -11,15 +11,13 @@ const path = require('path');
 const axios = require('axios');
 const crypto = require('crypto');
 const { execSync } = require('child_process');
-const yts = require('yt-search');
-const ytdl = require('@distube/ytdl-core');
 
 // ==========================================
 // PRIVATE MODE & ANTI-BAN SETTINGS
 // ==========================================
 const PRIVATE_MODE = true; 
 
-// Add allowed group JIDs here (use !id in the group to get its JID)
+// Add allowed group JIDs here
 const ALLOWED_GROUPS = [
     '120363432037670713@g.us',
 ];
@@ -48,28 +46,25 @@ http.createServer((req, res) => {
         `);
     } else {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end('Bot Active & Anti-Ban Protection Enabled\n');
+        res.end('Bot Active & Manual Mode Enabled (No Auto-Scheduler)\n');
     }
 }).listen(PORT, () => {
     console.log(`Server listening on port ${PORT}`);
 });
 
-// Helper: Human-like random delay
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Helper: Send message with natural typing indicator & random delay to prevent WhatsApp restriction
 async function safeSend(sock, jid, content, options = {}) {
     try {
         await sock.presenceSubscribe(jid);
         await sock.sendPresenceUpdate('composing', jid);
-        const randomDelay = Math.floor(Math.random() * 1300) + 1500; // 1.5s to 2.8s natural typing delay
+        const randomDelay = Math.floor(Math.random() * 1300) + 1500;
         await sleep(randomDelay);
         await sock.sendPresenceUpdate('paused', jid);
     } catch (e) {}
     return sock.sendMessage(jid, content, options);
 }
 
-// Helper: Check command cooldown per chat
 function isOnCooldown(jid) {
     const now = Date.now();
     const lastUsed = cooldownMap.get(jid) || 0;
@@ -87,7 +82,16 @@ function decryptSaavnUrl(encUrl) {
 }
 
 async function startBot() {
-    if (fs.existsSync('auth_info_baileys.zip') && !fs.existsSync('auth_info_baileys/creds.json')) {
+    // Restore permanent session from Render ENV (SESSION_CREDS) if available
+    if (process.env.SESSION_CREDS && !fs.existsSync('auth_info_baileys/creds.json')) {
+        try {
+            fs.mkdirSync('auth_info_baileys', { recursive: true });
+            fs.writeFileSync('auth_info_baileys/creds.json', process.env.SESSION_CREDS);
+            console.log('Restored permanent session from SESSION_CREDS!');
+        } catch (e) {
+            console.log('Session restore failed:', e.message);
+        }
+    } else if (fs.existsSync('auth_info_baileys.zip') && !fs.existsSync('auth_info_baileys/creds.json')) {
         try {
             execSync('unzip -o auth_info_baileys.zip');
         } catch (e) {}
@@ -136,7 +140,7 @@ async function startBot() {
         }
     });
 
-    // 1. Auto Welcome Event (Supports JID & LID + Safe Profile Picture Fallback + Anti-Ban Delay)
+    // 1. Auto Welcome Event
     sock.ev.on('group-participants.update', async (update) => {
         try {
             const { id, participants, action } = update;
@@ -199,7 +203,6 @@ async function startBot() {
         const msg = m.messages[0];
         if (!msg || !msg.message) return;
 
-        // Ignore old queued messages after reconnect to prevent spam burst
         const msgTimestamp = Number(msg.messageTimestamp || 0);
         if (msgTimestamp && (Math.floor(Date.now() / 1000) - msgTimestamp) > 30) return;
 
@@ -213,14 +216,29 @@ async function startBot() {
         const trimmedText = messageText.trim();
         const lowerText = trimmedText.toLowerCase();
 
-        // Command to fetch the Group/Chat JID
+        // Command to fetch Group JID
         if (lowerText === '!id') {
             if (isOnCooldown(remoteJid)) return;
             await safeSend(sock, remoteJid, { text: `Chat ID:\n\`${remoteJid}\`` }, { quoted: msg });
             return;
         }
 
-        // Universal AI Chat Command (!ai - Any Group, Admins & Bot Connected Number Only, Auto-Detects Model)
+        // Command to export session JSON to your DM so you never need to scan QR again
+        if (lowerText === '!session' && msg.key.fromMe && !isGroup) {
+            try {
+                if (fs.existsSync('auth_info_baileys/creds.json')) {
+                    const credsContent = fs.readFileSync('auth_info_baileys/creds.json', 'utf8');
+                    await sock.sendMessage(remoteJid, { text: credsContent });
+                } else {
+                    await sock.sendMessage(remoteJid, { text: 'Session file not found.' });
+                }
+            } catch (e) {
+                await sock.sendMessage(remoteJid, { text: `Error: ${e.message}` });
+            }
+            return;
+        }
+
+        // Universal AI Chat Command (!ai)
         if (lowerText === '!ai' || lowerText.startsWith('!ai ')) {
             if (!isGroup) return;
 
@@ -306,7 +324,7 @@ async function startBot() {
             return;
         }
 
-        // Group Close (!GC OFF) & Group Open (!GC ONN) Commands - All Groups Where Sender & Bot Are Admins
+        // Manual Group Close (!GC OFF) & Group Open (!GC ONN) Commands - All Groups Where Sender & Bot Are Admins
         if (lowerText === '!gc off' || lowerText === '!gc onn') {
             if (!isGroup) return;
 
@@ -532,31 +550,6 @@ async function startBot() {
             }
         } catch (error) {}
     });
-
-    // 4. Auto Group Open (GC ONN) Scheduler at 7:00 AM IST (Only for ALLOWED_GROUPS)
-    let lastAutoOpenDate = '';
-    setInterval(async () => {
-        try {
-            const istNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-            const hours = istNow.getHours();
-            const minutes = istNow.getMinutes();
-            const todayStr = istNow.toDateString();
-
-            if (hours === 7 && minutes === 0 && lastAutoOpenDate !== todayStr) {
-                lastAutoOpenDate = todayStr;
-
-                for (const groupId of ALLOWED_GROUPS) {
-                    try {
-                        await sock.groupSettingUpdate(groupId, 'not_announcement');
-                        const onMsg = `*Good Morning Everyone 🌝💗 Har Har Mahadev❤️🚩🕉️*\n` +
-                            `*From:- Owner & Admins*`;
-                        await safeSend(sock, groupId, { text: onMsg });
-                        await safeSend(sock, groupId, { text: '*GC ONN*' });
-                    } catch (err) {}
-                }
-            }
-        } catch (e) {}
-    }, 30000);
 }
 
 startBot();
